@@ -17,18 +17,18 @@ HEAD_DIM = 64
 VOCAB_SIZE = 128256
 NUM_HIDDEN_LAYERS = 16
 
-Q_OUT = NUM_ATTENTION_HEADS * HEAD_DIM   # 2048
+Q_OUT = NUM_ATTENTION_HEADS * HEAD_DIM  # 2048
 KV_OUT = NUM_KEY_VALUE_HEADS * HEAD_DIM  # 512
 
 # (имя, out_features N, in_features K) — форма weight nn.Linear: (N, K)
 # forward: X (M, K) @ W^T -> (M, N)
 LLAMA_LINEAR_SHAPES: tuple[tuple[str, int, int], ...] = (
-    ("q_proj", Q_OUT, HIDDEN_SIZE),                 # (2048, 2048)
-    ("k_proj", KV_OUT, HIDDEN_SIZE),                # (512, 2048)
-    ("v_proj", KV_OUT, HIDDEN_SIZE),                # (512, 2048)
-    ("o_proj", HIDDEN_SIZE, Q_OUT),                 # (2048, 2048)
+    ("q_proj", Q_OUT, HIDDEN_SIZE),  # (2048, 2048)
+    ("k_proj", KV_OUT, HIDDEN_SIZE),  # (512, 2048)
+    ("v_proj", KV_OUT, HIDDEN_SIZE),  # (512, 2048)
+    ("o_proj", HIDDEN_SIZE, Q_OUT),  # (2048, 2048)
     ("gate_proj", INTERMEDIATE_SIZE, HIDDEN_SIZE),  # (8192, 2048)
-    ("up_proj", INTERMEDIATE_SIZE, HIDDEN_SIZE),    # (8192, 2048)
+    ("up_proj", INTERMEDIATE_SIZE, HIDDEN_SIZE),  # (8192, 2048)
     ("down_proj", HIDDEN_SIZE, INTERMEDIATE_SIZE),  # (2048, 8192)
 )
 

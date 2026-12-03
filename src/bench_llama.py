@@ -44,13 +44,19 @@ def time_ms(fn, warmup: int = WARMUP, iters: int = ITERS) -> float:
 
 def bench_one(name: str, n_out: int, k_dim: int, m_dim: int) -> dict:
     """Сравнивает Triton int4 и cuBLAS bf16 для одной формы (M, N, K)."""
-    W_fp16 = (torch.randn(n_out, k_dim, device="cuda", dtype=torch.float32) * WEIGHT_STD).to(torch.float16)
+    W_fp16 = (
+        torch.randn(n_out, k_dim, device="cuda", dtype=torch.float32) * WEIGHT_STD
+    ).to(torch.float16)
     W_bf16 = W_fp16.to(torch.bfloat16)
     X = torch.randn(m_dim, k_dim, device="cuda", dtype=torch.bfloat16)
 
-    packed, scale, shape = quantize_fp16_to_int4(W_fp16, pack_bits=PACK_BITS, per_row=True)
+    packed, scale, shape = quantize_fp16_to_int4(
+        W_fp16, pack_bits=PACK_BITS, per_row=True
+    )
 
-    t_w4 = time_ms(lambda: matmul_bf16_x_int4(X, packed, scale, shape, pack_bits=PACK_BITS))
+    t_w4 = time_ms(
+        lambda: matmul_bf16_x_int4(X, packed, scale, shape, pack_bits=PACK_BITS)
+    )
     t_w16 = time_ms(lambda: torch.matmul(X, W_bf16.T))
 
     return {
@@ -79,7 +85,9 @@ def run_bench(include_lm_head: bool = INCLUDE_LM_HEAD) -> list[dict]:
     print(f"X, W16: bfloat16 | W4: int4 pack={PACK_BITS}, per-row scale")
     print(f"M (токены): {ACTIVATION_ROWS}")
     print()
-    print(f"{'layer':<12} {'M':>5} {'N':>6} {'K':>6} {'W4 ms':>9} {'W16 ms':>9} {'W4/W16':>8} {'mem W4/W16':>12}")
+    print(
+        f"{'layer':<12} {'M':>5} {'N':>6} {'K':>6} {'W4 ms':>9} {'W16 ms':>9} {'W4/W16':>8} {'mem W4/W16':>12}"
+    )
     print("-" * 80)
 
     rows = []
@@ -100,8 +108,10 @@ def run_bench(include_lm_head: bool = INCLUDE_LM_HEAD) -> list[dict]:
     for m_dim in ACTIVATION_ROWS:
         subset = [r for r in rows if r["M"] == m_dim]
         avg = statistics.mean(r["speedup_w4_vs_w16"] for r in subset)
-        print(f"  M={m_dim:>4}: mean speedup {avg:.2f}x  "
-              f"(>1 → int4 быстрее cuBLAS bf16)")
+        print(
+            f"  M={m_dim:>4}: mean speedup {avg:.2f}x  "
+            f"(>1 → int4 быстрее cuBLAS bf16)"
+        )
     return rows
 
 

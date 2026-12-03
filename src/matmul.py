@@ -12,45 +12,59 @@ from utils import (
     packed_torch_dtype,
 )
 
-
 # --------------------------------------------------------------------------
 # Константы ядра
 # --------------------------------------------------------------------------
 INT32_BITS = 32
-NIBBLE_TOP_SHIFT = INT32_BITS - INT4_BITS      # 28: nibble выравнивается к старшим битам int32
+NIBBLE_TOP_SHIFT = (
+    INT32_BITS - INT4_BITS
+)  # 28: nibble выравнивается к старшим битам int32
 _NIBBLE_BITS = tl.constexpr(INT4_BITS)
 _NIBBLE_TOP_SHIFT = tl.constexpr(NIBBLE_TOP_SHIFT)
 
 # --------------------------------------------------------------------------
 # Параметры запуска по умолчанию (обоснование)
 # --------------------------------------------------------------------------
-MATMUL_MIN_TILE = 16          # tl.dot требует размеров тайла >= 16 по каждой оси
-MATMUL_MAX_BLOCK_M = 64       # 64x64 fp32-аккумулятор = 32 рег./поток при 4 варпах: без спиллов
-MATMUL_BLOCK_N = 64           # ширина тайла по N для M > MATMUL_SKINNY_M
-MATMUL_BLOCK_N_SKINNY = 32    # для «тонких» M (декодинг) — больше программ, лучше загрузка SM
+MATMUL_MIN_TILE = 16  # tl.dot требует размеров тайла >= 16 по каждой оси
+MATMUL_MAX_BLOCK_M = (
+    64  # 64x64 fp32-аккумулятор = 32 рег./поток при 4 варпах: без спиллов
+)
+MATMUL_BLOCK_N = 64  # ширина тайла по N для M > MATMUL_SKINNY_M
+MATMUL_BLOCK_N_SKINNY = (
+    32  # для «тонких» M (декодинг) — больше программ, лучше загрузка SM
+)
 MATMUL_SKINNY_M = 16
-MATMUL_BLOCK_K = 64           # кратно ELEMS (2 и 8); 64 bf16 = 128 Б на строку X — полная кэш-линия
-MATMUL_NUM_WARPS = 4          # тайл 64x64 покрывается 4 варпами без избыточности
-MATMUL_NUM_STAGES = 3         # 3 стадии программного конвейера; в shared-памяти T4 (64 КиБ) помещается
+MATMUL_BLOCK_K = (
+    64  # кратно ELEMS (2 и 8); 64 bf16 = 128 Б на строку X — полная кэш-линия
+)
+MATMUL_NUM_WARPS = 4  # тайл 64x64 покрывается 4 варпами без избыточности
+MATMUL_NUM_STAGES = (
+    3  # 3 стадии программного конвейера; в shared-памяти T4 (64 КиБ) помещается
+)
 BF16_MIN_CAPABILITY_MAJOR = 8  # tensor cores с bf16 — начиная с Ampere (sm_80)
 
 
 @triton.jit
 def matmul_bf16_x_int4_kernel(
-    x_ptr,                      # *bf16, (M, K)
-    w_ptr,                      # *int8 / *int32, (N, WORDS_PER_ROW) — упакованные веса
-    scale_ptr,                  # *fp32, (1,) при PER_ROW=False или (N,) при PER_ROW=True
-    out_ptr,                    # *bf16, (M, N)
-    M, N, K,
-    stride_xm, stride_xk,
-    stride_wn, stride_ww,
-    stride_om, stride_on,
-    PER_ROW: tl.constexpr,      # scale по N (True) или один на тензор (False)
-    ELEMS: tl.constexpr,        # значений int4 в слове: 2 (int8) или 8 (int32)
+    x_ptr,  # *bf16, (M, K)
+    w_ptr,  # *int8 / *int32, (N, WORDS_PER_ROW) — упакованные веса
+    scale_ptr,  # *fp32, (1,) при PER_ROW=False или (N,) при PER_ROW=True
+    out_ptr,  # *bf16, (M, N)
+    M,
+    N,
+    K,
+    stride_xm,
+    stride_xk,
+    stride_wn,
+    stride_ww,
+    stride_om,
+    stride_on,
+    PER_ROW: tl.constexpr,  # scale по N (True) или один на тензор (False)
+    ELEMS: tl.constexpr,  # значений int4 в слове: 2 (int8) или 8 (int32)
     UPCAST_FP32: tl.constexpr,  # True для GPU < sm_80: dot в fp32 вместо bf16
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
-    BLOCK_K: tl.constexpr,      # обязан быть кратен ELEMS
+    BLOCK_K: tl.constexpr,  # обязан быть кратен ELEMS
 ):
     """out[m, n] = scale[n] * sum_k X[m, k] * code(W4[n, k]), аккумулятор в fp32.
 
@@ -76,14 +90,18 @@ def matmul_bf16_x_int4_kernel(
     n_mask = offs_n < N
 
     # Положение nibble'а внутри слова; не зависит от итерации, т.к. BLOCK_K % ELEMS == 0
-    word_in_block = offs_k // ELEMS                              # [BLOCK_K]: индекс слова в блоке
-    bit_shift = (offs_k % ELEMS) * _NIBBLE_BITS                  # [BLOCK_K]: 0, 4, 8, ...
-    left_shift = -bit_shift + _NIBBLE_TOP_SHIFT                  # 28 - 4e
+    word_in_block = offs_k // ELEMS  # [BLOCK_K]: индекс слова в блоке
+    bit_shift = (offs_k % ELEMS) * _NIBBLE_BITS  # [BLOCK_K]: 0, 4, 8, ...
+    left_shift = -bit_shift + _NIBBLE_TOP_SHIFT  # 28 - 4e
 
     offs_m64 = offs_m.to(tl.int64)
     offs_n64 = offs_n.to(tl.int64)
-    x_ptrs = x_ptr + offs_m64[:, None] * stride_xm + offs_k[None, :] * stride_xk          # [BM, BK]
-    w_ptrs = w_ptr + offs_n64[None, :] * stride_wn + word_in_block[:, None] * stride_ww   # [BK, BN]
+    x_ptrs = (
+        x_ptr + offs_m64[:, None] * stride_xm + offs_k[None, :] * stride_xk
+    )  # [BM, BK]
+    w_ptrs = (
+        w_ptr + offs_n64[None, :] * stride_wn + word_in_block[:, None] * stride_ww
+    )  # [BK, BN]
 
     acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
     for k0 in range(0, K, BLOCK_K):
@@ -94,12 +112,12 @@ def matmul_bf16_x_int4_kernel(
         # Распаковка: сдвиг влево выносит нужный nibble в биты 28..31, арифметический
         # сдвиг вправо возвращает его на место с расширением знака
         w = (packed.to(tl.int32) << left_shift[:, None]) >> _NIBBLE_TOP_SHIFT
-        w = tl.where(k_mask[:, None], w, 0)                      # хвост K — строго нули
+        w = tl.where(k_mask[:, None], w, 0)  # хвост K — строго нули
 
         if UPCAST_FP32:
             acc = tl.dot(x.to(tl.float32), w.to(tl.float32), acc)
         else:
-            acc = tl.dot(x, w.to(tl.bfloat16), acc)              # int4 в bf16 представим точно
+            acc = tl.dot(x, w.to(tl.bfloat16), acc)  # int4 в bf16 представим точно
 
         x_ptrs += BLOCK_K * stride_xk
         w_ptrs += (BLOCK_K // ELEMS) * stride_ww
@@ -124,13 +142,21 @@ def select_matmul_config(M: int) -> dict:
     """
     block_m = min(max(triton.next_power_of_2(M), MATMUL_MIN_TILE), MATMUL_MAX_BLOCK_M)
     block_n = MATMUL_BLOCK_N_SKINNY if M <= MATMUL_SKINNY_M else MATMUL_BLOCK_N
-    return dict(block_m=block_m, block_n=block_n, block_k=MATMUL_BLOCK_K)
+    return {"block_m": block_m, "block_n": block_n, "block_k": MATMUL_BLOCK_K}
 
 
-def matmul_bf16_x_int4(x: torch.Tensor, w_packed: torch.Tensor, scale: torch.Tensor, shape,
-                       pack_bits: int = PACK_BITS_INT8, block_m: int = None, block_n: int = None,
-                       block_k: int = None, num_warps: int = MATMUL_NUM_WARPS,
-                       num_stages: int = MATMUL_NUM_STAGES) -> torch.Tensor:
+def matmul_bf16_x_int4(
+    x: torch.Tensor,
+    w_packed: torch.Tensor,
+    scale: torch.Tensor,
+    shape,
+    pack_bits: int = PACK_BITS_INT8,
+    block_m: int = None,
+    block_n: int = None,
+    block_k: int = None,
+    num_warps: int = MATMUL_NUM_WARPS,
+    num_stages: int = MATMUL_NUM_STAGES,
+) -> torch.Tensor:
     """Считает X @ W4^T, где W4 — упакованная int4-матрица (N, K) (Triton).
 
     Вход:
@@ -150,9 +176,14 @@ def matmul_bf16_x_int4(x: torch.Tensor, w_packed: torch.Tensor, scale: torch.Ten
         raise ValueError("x должен быть 2D torch.bfloat16 тензором на CUDA")
     if x.shape[1] != k_dim:
         raise ValueError(f"K не совпадает: x.shape[1]={x.shape[1]}, shape[1]={k_dim}")
-    if w_packed.dtype != packed_torch_dtype(pack_bits) or tuple(w_packed.shape) != (n_out, cdiv(k_dim, epw)):
-        raise ValueError(f"w_packed: ожидалось {packed_torch_dtype(pack_bits)} {(n_out, cdiv(k_dim, epw))}, "
-                         f"получено {w_packed.dtype} {tuple(w_packed.shape)}")
+    if w_packed.dtype != packed_torch_dtype(pack_bits) or tuple(w_packed.shape) != (
+        n_out,
+        cdiv(k_dim, epw),
+    ):
+        raise ValueError(
+            f"w_packed: ожидалось {packed_torch_dtype(pack_bits)} {(n_out, cdiv(k_dim, epw))}, "
+            f"получено {w_packed.dtype} {tuple(w_packed.shape)}"
+        )
     if scale.dtype != torch.float32 or scale.numel() not in (1, n_out):
         raise ValueError("scale: float32 с numel 1 или N")
     if x.shape[0] == 0 or n_out == 0 or k_dim == 0:
@@ -167,7 +198,9 @@ def matmul_bf16_x_int4(x: torch.Tensor, w_packed: torch.Tensor, scale: torch.Ten
     block_n = block_n or cfg["block_n"]
     block_k = block_k or cfg["block_k"]
     if block_k % epw or min(block_m, block_n, block_k) < MATMUL_MIN_TILE:
-        raise ValueError(f"block_k должен быть кратен {epw}, все блоки >= {MATMUL_MIN_TILE}")
+        raise ValueError(
+            f"block_k должен быть кратен {epw}, все блоки >= {MATMUL_MIN_TILE}"
+        )
     for blk in (block_m, block_n, block_k):
         if blk & (blk - 1):
             raise ValueError("block_m/n/k должны быть степенями двойки")
@@ -178,13 +211,26 @@ def matmul_bf16_x_int4(x: torch.Tensor, w_packed: torch.Tensor, scale: torch.Ten
 
     grid = (triton.cdiv(n_out, block_n), triton.cdiv(m_dim, block_m))
     matmul_bf16_x_int4_kernel[grid](
-        x, w_packed, scale, out,
-        m_dim, n_out, k_dim,
-        x.stride(0), x.stride(1),
-        w_packed.stride(0), w_packed.stride(1),
-        out.stride(0), out.stride(1),
-        PER_ROW=per_row, ELEMS=epw, UPCAST_FP32=upcast,
-        BLOCK_M=block_m, BLOCK_N=block_n, BLOCK_K=block_k,
-        num_warps=num_warps, num_stages=num_stages,
+        x,
+        w_packed,
+        scale,
+        out,
+        m_dim,
+        n_out,
+        k_dim,
+        x.stride(0),
+        x.stride(1),
+        w_packed.stride(0),
+        w_packed.stride(1),
+        out.stride(0),
+        out.stride(1),
+        PER_ROW=per_row,
+        ELEMS=epw,
+        UPCAST_FP32=upcast,
+        BLOCK_M=block_m,
+        BLOCK_N=block_n,
+        BLOCK_K=block_k,
+        num_warps=num_warps,
+        num_stages=num_stages,
     )
     return out

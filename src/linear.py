@@ -62,8 +62,14 @@ class QuantizedLinear(nn.Module):
             W = W.cuda()
         # Ядро квантизации принимает fp16
         W_fp16 = W.to(torch.float16).contiguous()
-        packed, scale, shape = quantize_fp16_to_int4(W_fp16, pack_bits=pack_bits, per_row=per_row)
-        bias = None if linear.bias is None else linear.bias.detach().to(packed.device).contiguous()
+        packed, scale, shape = quantize_fp16_to_int4(
+            W_fp16, pack_bits=pack_bits, per_row=per_row
+        )
+        bias = (
+            None
+            if linear.bias is None
+            else linear.bias.detach().to(packed.device).contiguous()
+        )
         out_features, in_features = shape
         return cls(
             in_features,
@@ -126,7 +132,9 @@ def replace_linear_with_quantized(
             setattr(
                 module,
                 name,
-                QuantizedLinear.from_linear(child, pack_bits=pack_bits, per_row=per_row),
+                QuantizedLinear.from_linear(
+                    child, pack_bits=pack_bits, per_row=per_row
+                ),
             )
             replaced += 1
         else:

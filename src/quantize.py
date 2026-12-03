@@ -18,7 +18,6 @@ from utils import (
     packed_torch_dtype,
 )
 
-
 # --------------------------------------------------------------------------
 # Константы ядра (tl.constexpr — единственный способ читать глобалы внутри @triton.jit)
 # --------------------------------------------------------------------------
@@ -41,16 +40,16 @@ QUANT_NUM_WARPS = 4
 
 @triton.jit
 def quantize_fp16_to_int4_kernel(
-    w_ptr,                      # *fp16, (R, C) row-major
-    inv_scale_ptr,              # *fp32, (1,) при PER_ROW=False или (R,) при PER_ROW=True
-    out_ptr,                    # *int8 / *int32, (R, WORDS_PER_ROW) row-major
-    n_cols,                     # C
-    words_per_row,              # ceil(C / ELEMS)
-    total_words,                # R * words_per_row
-    PER_ROW: tl.constexpr,      # per-row (True) или per-tensor (False) scale
-    ELEMS: tl.constexpr,        # значений int4 в слове: 2 (int8) или 8 (int32)
-    PACK_BITS: tl.constexpr,    # 8 или 32 — ширина выходного слова
-    BLOCK_SIZE: tl.constexpr,   # сколько выходных слов обрабатывает одна программа
+    w_ptr,  # *fp16, (R, C) row-major
+    inv_scale_ptr,  # *fp32, (1,) при PER_ROW=False или (R,) при PER_ROW=True
+    out_ptr,  # *int8 / *int32, (R, WORDS_PER_ROW) row-major
+    n_cols,  # C
+    words_per_row,  # ceil(C / ELEMS)
+    total_words,  # R * words_per_row
+    PER_ROW: tl.constexpr,  # per-row (True) или per-tensor (False) scale
+    ELEMS: tl.constexpr,  # значений int4 в слове: 2 (int8) или 8 (int32)
+    PACK_BITS: tl.constexpr,  # 8 или 32 — ширина выходного слова
+    BLOCK_SIZE: tl.constexpr,  # сколько выходных слов обрабатывает одна программа
 ):
     """Квантизует fp16 -> int4 (симметрично) и упаковывает nibble'ы в слова.
 
@@ -67,25 +66,27 @@ def quantize_fp16_to_int4_kernel(
     """
     pid = tl.program_id(axis=0)
     # int64, чтобы не переполнить индексы на больших матрицах
-    word_idx = pid.to(tl.int64) * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)   # [BLOCK]
-    word_mask = word_idx < total_words                                      # хвост сетки
+    word_idx = pid.to(tl.int64) * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)  # [BLOCK]
+    word_mask = word_idx < total_words  # хвост сетки
 
-    row = word_idx // words_per_row                                         # строка слова
-    word_in_row = word_idx - row * words_per_row                            # номер слова в строке
-    elem = tl.arange(0, ELEMS)                                              # [ELEMS]
+    row = word_idx // words_per_row  # строка слова
+    word_in_row = word_idx - row * words_per_row  # номер слова в строке
+    elem = tl.arange(0, ELEMS)  # [ELEMS]
 
     # Исходный столбец каждого элемента: [BLOCK, ELEMS]
     col = word_in_row[:, None] * ELEMS + elem[None, :]
     # Маска: слово существует И столбец не выходит за C (паддинг строки -> нули)
     in_bounds = word_mask[:, None] & (col < n_cols)
 
-    x = tl.load(w_ptr + row[:, None] * n_cols + col, mask=in_bounds, other=0.0).to(tl.float32)
+    x = tl.load(w_ptr + row[:, None] * n_cols + col, mask=in_bounds, other=0.0).to(
+        tl.float32
+    )
 
     if PER_ROW:
-        inv_scale = tl.load(inv_scale_ptr + row, mask=word_mask, other=0.0)   # [BLOCK]
+        inv_scale = tl.load(inv_scale_ptr + row, mask=word_mask, other=0.0)  # [BLOCK]
         x = x * inv_scale[:, None]
     else:
-        x = x * tl.load(inv_scale_ptr)                                        # скаляр
+        x = x * tl.load(inv_scale_ptr)  # скаляр
 
     # clamp в float до округления: результат гарантированно в [-8, 7]
     x = tl.minimum(tl.maximum(x, _QMIN_F), _QMAX_F)
@@ -93,12 +94,14 @@ def quantize_fp16_to_int4_kernel(
     # floor(x + 0.5): усечение к нулю, затем поправка для отрицательных нецелых
     shifted = x + _ROUND_HALF
     truncated = shifted.to(tl.int32)
-    q = tl.where(shifted < truncated.to(tl.float32), truncated - 1, truncated)  # int32 в [-8, 7]
+    q = tl.where(
+        shifted < truncated.to(tl.float32), truncated - 1, truncated
+    )  # int32 в [-8, 7]
 
     # Упаковка: двоичное дополнение в 4 битах, сдвиг на 4*e, суммирование по ELEMS
-    nibble = q & _NIBBLE_MASK                                               # [BLOCK, ELEMS], 0..15
-    bit_shift = elem * _NIBBLE_BITS                                         # [ELEMS]: 0, 4, 8, ...
-    word = tl.sum(nibble << bit_shift[None, :], axis=1)                     # [BLOCK] int32
+    nibble = q & _NIBBLE_MASK  # [BLOCK, ELEMS], 0..15
+    bit_shift = elem * _NIBBLE_BITS  # [ELEMS]: 0, 4, 8, ...
+    word = tl.sum(nibble << bit_shift[None, :], axis=1)  # [BLOCK] int32
 
     if PACK_BITS == 8:
         # приведение int32 -> int8 отбрасывает старшие биты (нужные 8 бит уже в слове)
@@ -107,8 +110,13 @@ def quantize_fp16_to_int4_kernel(
         tl.store(out_ptr + word_idx, word, mask=word_mask)
 
 
-def quantize_fp16_to_int4(W: torch.Tensor, pack_bits: int = PACK_BITS_INT8, per_row: bool = False,
-                          block_size: int = None, num_warps: int = QUANT_NUM_WARPS):
+def quantize_fp16_to_int4(
+    W: torch.Tensor,
+    pack_bits: int = PACK_BITS_INT8,
+    per_row: bool = False,
+    block_size: int = None,
+    num_warps: int = QUANT_NUM_WARPS,
+):
     """Квантизует fp16-матрицу в int4 и упаковывает (Triton).
 
     Вход:
@@ -143,12 +151,22 @@ def quantize_fp16_to_int4(W: torch.Tensor, pack_bits: int = PACK_BITS_INT8, per_
         raise ValueError("block_size должен быть степенью двойки")
 
     scale, inv_scale = compute_scale(W, per_row)
-    out = torch.empty((rows, words_per_row), dtype=packed_torch_dtype(pack_bits), device=W.device)
+    out = torch.empty(
+        (rows, words_per_row), dtype=packed_torch_dtype(pack_bits), device=W.device
+    )
 
     grid = (triton.cdiv(total_words, block_size),)
     quantize_fp16_to_int4_kernel[grid](
-        W, inv_scale, out, cols, words_per_row, total_words,
-        PER_ROW=per_row, ELEMS=epw, PACK_BITS=pack_bits, BLOCK_SIZE=block_size,
+        W,
+        inv_scale,
+        out,
+        cols,
+        words_per_row,
+        total_words,
+        PER_ROW=per_row,
+        ELEMS=epw,
+        PACK_BITS=pack_bits,
+        BLOCK_SIZE=block_size,
         num_warps=num_warps,
     )
     check_packed_memory(W, out, pack_bits)
