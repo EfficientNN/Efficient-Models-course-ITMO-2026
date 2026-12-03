@@ -14,8 +14,8 @@ from typing import Optional
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-from llama_shapes import MODEL_ID
 from linear import QuantizedLinear, replace_linear_with_quantized
+from llama_shapes import MODEL_ID
 from utils import PACK_BITS_INT8
 
 
@@ -69,7 +69,9 @@ def load_quantized_llama(
     n_fp0, _ = count_linears(model)
     print(f"  Linear до квантизации: {n_fp0}, память ≈ {bytes_before / 1e9:.2f} ГБ")
 
-    print(f"Квантизация Linear → QuantizedLinear (pack={pack_bits}, per_row={per_row}, skip={skip})…")
+    print(
+        f"Квантизация Linear → QuantizedLinear (pack={pack_bits}, per_row={per_row}, skip={skip})…"
+    )
     n_replaced = replace_linear_with_quantized(
         model, pack_bits=pack_bits, per_row=per_row, skip_names=skip
     )
@@ -87,7 +89,30 @@ def load_quantized_llama(
 
 
 @torch.no_grad()
-def generate_text(model, tokenizer, prompt: str, max_new_tokens: int = 32, device: str = "cuda") -> str:
+def run_dummy_forward(model, device: str = "cuda") -> torch.Tensor:
+    vocab = model.config.vocab_size
+
+    input_ids = torch.randint(0, min(vocab, 1000), (1, 16), device=device)
+    attention_mask = torch.ones_like(input_ids)
+
+    t0 = time.perf_counter()
+    out = model(input_ids=input_ids, attention_mask=attention_mask)
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+    dt = time.perf_counter() - t0
+    logits = out.logits
+
+    print(
+        f"dummy forward: input_ids {tuple(input_ids.shape)} - logits {tuple(logits.shape)} "
+        f"dtype={logits.dtype} за {dt:.3f} с"
+    )
+    return logits
+
+
+@torch.no_grad()
+def generate_text(
+    model, tokenizer, prompt: str, max_new_tokens: int = 32, device: str = "cuda"
+) -> str:
     inputs = tokenizer(prompt, return_tensors="pt").to(device)
     t0 = time.perf_counter()
     out = model.generate(
@@ -106,7 +131,9 @@ def generate_text(model, tokenizer, prompt: str, max_new_tokens: int = 32, devic
 def main() -> None:
     parser = argparse.ArgumentParser(description="Int4 QuantizedLinear → Llama-3.2-1B")
     parser.add_argument("--model", default=MODEL_ID)
-    parser.add_argument("--pack-bits", type=int, default=PACK_BITS_INT8, choices=(8, 32))
+    parser.add_argument(
+        "--pack-bits", type=int, default=PACK_BITS_INT8, choices=(8, 32)
+    )
     parser.add_argument("--per-tensor", action="store_true")
     parser.add_argument("--quantize-lm-head", action="store_true")
     parser.add_argument("--prompt", default="")
