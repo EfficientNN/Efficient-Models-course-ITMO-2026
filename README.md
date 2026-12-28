@@ -1,5 +1,8 @@
 # Реализация Triton-ядер для INT4-квантизации весов и инференса LLM
 
+[![Презентация](https://img.shields.io/badge/Презентация-Google_Slides-F9AB00?style=for-the-badge)](https://docs.google.com/presentation/d/1_2nXWTGnQ0cZiVqHUdxbO4203BnbsYNdHlmt2_EWc7Q/edit?usp=sharing)
+[![Отчет](https://img.shields.io/badge/Отчет-Google_Docs-4285F4?style=for-the-badge)](https://docs.google.com/document/d/1hgcdbZJWPvUF8gCtjUHmVDy3GM1a309iEGLliB0PCj8/edit?usp=sharing)
+
 Учебный проект курса **Efficient NN (ITMO, 2026)**. Работа охватывает весь путь от упаковки весов до инференса квантизованной *Llama-3.2-1B-Instruct*:
 
 1. Квантизация FP16-весов в INT4 с упаковкой в INT8 или INT32.
